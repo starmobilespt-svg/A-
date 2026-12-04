@@ -37,21 +37,25 @@ web_app = Flask(__name__)
 
 @web_app.route('/')
 def home():
-    return "Bot is running 24/7 with MongoDB!"
+    return "Bot is running 24/7 with MongoDB!", 200
 
 def run_flask():
     port = int(os.environ.get("PORT", 8080))
-    web_app.run(host='0.0.0.0', port=port)
+    web_app.run(host='0.0.0.0', port=port, use_reloader=False)
 
 def auto_ping():
+    render_url = os.environ.get("RENDER_EXTERNAL_URL")
+    if not render_url:
+        print("⚠️ RENDER_EXTERNAL_URL မတွေ့ပါ! Render မှာ Web Service အဖြစ် deploy လုပ်ထားဖို့ လိုပါတယ်။")
+        return
+
     while True:
-        time.sleep(10 * 60)
-        render_url = os.environ.get("RENDER_EXTERNAL_URL")
-        if render_url:
-            try:
-                requests.get(render_url, timeout=10)
-            except Exception:
-                pass
+        time.sleep(5 * 60)  # ၅ မိနစ်တစ်ခါ Ping မည်
+        try:
+            res = requests.get(render_url, timeout=15)
+            print(f"✅ Auto-ping success: {res.status_code}")
+        except Exception as e:
+            print(f"⚠️ Auto-ping failed: {e}")
 
 # ====================================================
 # 🛡️ Safe Type & Date Helpers (အရင် Data များနှင့် ကိုက်ညီစေရန်)
@@ -205,8 +209,6 @@ def init_db():
     db.payments.create_index([("user_id", 1), ("sale_id", 1)])
     db.payments.create_index([("user_id", 1), ("date", 1)])
     sync_and_clean_db()
-
-init_db()
 
 def record_payment(user_id, sale_id, customer_name, amount, payment_type, date_str=None):
     if amount == 0:
@@ -2047,8 +2049,12 @@ async def handle_button_clicks(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 def main():
+    # 1. Render Port bind မြန်စေရန် Flask နှင့် Auto-Ping ကို အရင်စမည်
     threading.Thread(target=run_flask, daemon=True).start()
     threading.Thread(target=auto_ping, daemon=True).start()
+
+    # 2. DB Index & Sync လုပ်မည်
+    init_db()
 
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
@@ -2081,7 +2087,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_button_clicks))
 
     print("Bot is running with MongoDB...")
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)
 
 if __name__ == '__main__':
     main()
