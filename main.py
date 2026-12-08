@@ -227,7 +227,7 @@ def record_payment(user_id, sale_id, customer_name, amount, payment_type, date_s
     return pay_id
 
 # ====================================================
-# 🧰 Multi-Item Parser Helpers
+# 🧰 Multi-Item & Gift Parser Helpers
 # ====================================================
 def parse_multi_items(raw_str, default_qty=1):
     items = []
@@ -259,6 +259,18 @@ def parse_multi_items(raw_str, default_qty=1):
         except ValueError:
             items.append({'name': part, 'qty': default_qty, 'price': 0.0})
     return items
+
+def parse_gift_args(gift_args):
+    """| ခွဲပြီး ထည့်ထားသော လက်ဆောင်အားလုံးကို တစ်ခုချင်းစီ (default 1 ခု) ခွဲထုတ်ပေးခြင်း"""
+    raw_gift = ", ".join(g.strip() for g in gift_args if g.strip() and g.strip() != "-")
+    if not raw_gift:
+        return []
+    parsed = parse_multi_items(raw_gift, default_qty=1)
+    merged = {}
+    for g in parsed:
+        name = g["name"]
+        merged[name] = merged.get(name, 0) + g["qty"]
+    return [{"name": k, "qty": v, "price": 0.0} for k, v in merged.items()]
 
 def parse_saved_items(item_str):
     """'iPhone 13 (2ခု), Cover (1ခု)' သို့မဟုတ် အရင် Format 'iPhone 13' ကို မှန်ကန်စွာ ခွဲထုတ်ပေးရန်"""
@@ -342,9 +354,9 @@ async def show_commands(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📦 **၁။ ပစ္စည်း ဝယ်ယူခြင်း:**\n"
         "`/buy iPhone 13 : 2 : 1200000 , Cover : 10 : 5000 | 5000 | Screen Guard : 5`\n\n"
         "💵 **၂။ လက်ငင်း ရောင်းချခြင်း:**\n"
-        "`/sell_cash AungAung | iPhone 13 : 2 : 1500000 | 091234567 | Cover : 2`\n\n"
+        "`/sell_cash AungAung | iPhone 13 : 2 : 1500000 | 091234567 | မှန်မကွဲ | Cover`\n\n"
         "⏳ **၃။ ကြွေးရောင်းချခြင်း:**\n"
-        "`/sell_installment MgMg | Phone : 1 : 1500000 | 300000 | 5 | 100000 | 091234567 | Cover : 2`\n\n"
+        "`/sell_installment MgMg | Phone : 1 : 1500000 | 300000 | 5 | 100000 | 091234567 | မှန်မကွဲ | Cover`\n\n"
         "💰 **၄။ ငွေဆပ်ခြင်း / ပြန်နှုတ်ခြင်း / မှတ်တမ်းကြည့်ခြင်း:**\n"
         "`/pay 10 | 100000`\n`/undo_pay 10 | 50000`\n`/history 10` (သို့) `/history Mg Mg`\n\n"
         "⏰ **၅။ ရက်ကျော် / ငွေတောင်းရန် စာရင်း:**\n"
@@ -407,15 +419,13 @@ async def buy(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             deli_fee_str = args[3].strip() if len(args) > 3 else ""
             deli_fee = float(deli_fee_str) if deli_fee_str and deli_fee_str != '-' else 0.0
-            gift_str = args[4].strip() if len(args) > 4 else ""
+            gift_list = parse_gift_args(args[4:])
         else:
             items_list = parse_multi_items(raw_items_str)
             deli_fee_str = args[1].strip() if len(args) > 1 else ""
             deli_fee = float(deli_fee_str) if deli_fee_str and deli_fee_str != '-' else 0.0
-            gift_str = args[2].strip() if len(args) > 2 else ""
+            gift_list = parse_gift_args(args[2:])
 
-        if gift_str == '-':
-            gift_str = ""
         if not items_list:
             return await update.message.reply_text("❌ ဝယ်ယူသည့် ပစ္စည်းအချက်အလက် မှားယွင်းနေပါသည်။")
 
@@ -423,8 +433,7 @@ async def buy(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         final_gift_summary = ""
         total_gift_qty = 0
-        if gift_str:
-            gift_list = parse_multi_items(gift_str)
+        if gift_list:
             db_gift_names = []
             for g in gift_list:
                 g_name, g_qty = g['name'], g['qty']
@@ -494,7 +503,7 @@ async def buy(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(
             f"❌ **ဝယ်ယူမှု ပုံစံ မှားယွင်းနေပါသည်။**\n`Error: {str(e)}`\n\n"
-            "👉 **ပုံစံ:** `/buy ပစ္စည်း : အရေအတွက် : ဝယ်ဈေး | Deliခ | လက်ဆောင်`",
+            "👉 **ပုံစံ:** `/buy ပစ္စည်း : အရေအတွက် : ဝယ်ဈေး | Deliခ | လက်ဆောင်၁ | လက်ဆောင်၂`",
             parse_mode="Markdown"
         )
 
@@ -603,14 +612,14 @@ async def sell_cash(update: Update, context: ContextTypes.DEFAULT_TYPE):
             price = float(args[2].strip())
             items_list = [{'name': item_name, 'qty': 1, 'price': price}]
             phone = args[3].strip() if len(args) > 3 else ""
-            gift = args[4].strip() if len(args) > 4 else ""
+            gift_list = parse_gift_args(args[4:])
         else:
             items_list = parse_multi_items(raw_items_str)
             phone = args[2].strip() if len(args) > 2 else ""
-            gift = args[3].strip() if len(args) > 3 else ""
+            gift_list = parse_gift_args(args[3:])
 
-        if phone == '-': phone = ""
-        if gift == '-': gift = ""
+        if phone == '-':
+            phone = ""
 
         if not items_list:
             return await update.message.reply_text("❌ ရောင်းချသည့် ပစ္စည်းအချက်အလက် မှားယွင်းနေပါသည်။")
@@ -627,20 +636,17 @@ async def sell_cash(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             item_costs[i_name] = safe_float(inv.get('cost_price'), 0.0)
 
-        gift_list = []
         gift_costs = {}
-        if gift:
-            gift_list = parse_multi_items(gift)
-            for g in gift_list:
-                g_name, g_qty = g['name'], g['qty']
-                g_inv = db.inventory.find_one({"user_id": user_id, "item_name": g_name})
-                g_avail = safe_int(g_inv.get('quantity')) if g_inv else 0
-                if not g_inv or g_avail < g_qty:
-                    return await update.message.reply_text(
-                        f"❌ **လက်ဆောင် Stock မလုံလောက်ပါ!**\nလက်ဆောင်ပစ္စည်း `{g_name}` တွင် လက်ရှိ `{g_avail}` ခုသာ ရှိပါသည်။",
-                        parse_mode="Markdown"
-                    )
-                gift_costs[g_name] = safe_float(g_inv.get('cost_price'), 0.0)
+        for g in gift_list:
+            g_name, g_qty = g['name'], g['qty']
+            g_inv = db.inventory.find_one({"user_id": user_id, "item_name": g_name})
+            g_avail = safe_int(g_inv.get('quantity')) if g_inv else 0
+            if not g_inv or g_avail < g_qty:
+                return await update.message.reply_text(
+                    f"❌ **လက်ဆောင် Stock မလုံလောက်ပါ!**\nလက်ဆောင်ပစ္စည်း `{g_name}` တွင် လက်ရှိ `{g_avail}` ခုသာ ရှိပါသည်။",
+                    parse_mode="Markdown"
+                )
+            gift_costs[g_name] = safe_float(g_inv.get('cost_price'), 0.0)
 
         grand_total = 0.0
         cost_total = 0.0
@@ -708,7 +714,7 @@ async def sell_cash(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(
             f"❌ **ရောင်းချမှု ပုံစံ မှားယွင်းနေပါသည်။**\n`Error: {str(e)}`\n\n"
-            "👉 **ပုံစံ:** `/sell_cash ဝယ်သူ | ပစ္စည်း၁ : အရေအတွက်၁ : ရောင်းဈေး၁ | ဖုန်း | လက်ဆောင်`",
+            "👉 **ပုံစံ:** `/sell_cash ဝယ်သူ | ပစ္စည်း၁ : အရေအတွက်၁ : ရောင်းဈေး၁ | ဖုန်း | လက်ဆောင်၁ | လက်ဆောင်၂`",
             parse_mode="Markdown"
         )
 
@@ -729,10 +735,11 @@ async def sell_installment(update: Update, context: ContextTypes.DEFAULT_TYPE):
         monthly_pay = float(args[4].strip())
 
         phone = args[5].strip() if len(args) > 5 else ""
-        gift = args[6].strip() if len(args) > 6 else ""
+        if phone == '-':
+            phone = ""
 
-        if phone == '-': phone = ""
-        if gift == '-': gift = ""
+        # args[6:] နောက်ပိုင်း | ခွဲပြီး ပါသမျှအားလုံးကို လက်ဆောင် တစ်ခုချင်းစီအဖြစ် ယူမည်
+        gift_list = parse_gift_args(args[6:])
 
         items_list = parse_multi_items(raw_items_str)
         if not items_list:
@@ -744,20 +751,23 @@ async def sell_installment(update: Update, context: ContextTypes.DEFAULT_TYPE):
             inv = db.inventory.find_one({"user_id": user_id, "item_name": i_name})
             avail = safe_int(inv.get('quantity')) if inv else 0
             if not inv or avail < i_qty:
-                return await update.message.reply_text(f"❌ **Stock မလုံလောက်ပါ!** `{i_name}` တွင် `{avail}` ခုသာ ရှိပါသည်။", parse_mode="Markdown")
+                return await update.message.reply_text(
+                    f"❌ **Stock မလုံလောက်ပါ!** `{i_name}` တွင် `{avail}` ခုသာ ရှိပါသည်။",
+                    parse_mode="Markdown"
+                )
             item_costs[i_name] = safe_float(inv.get('cost_price'), 0.0)
 
-        gift_list = []
         gift_costs = {}
-        if gift:
-            gift_list = parse_multi_items(gift)
-            for g in gift_list:
-                g_name, g_qty = g['name'], g['qty']
-                g_inv = db.inventory.find_one({"user_id": user_id, "item_name": g_name})
-                g_avail = safe_int(g_inv.get('quantity')) if g_inv else 0
-                if not g_inv or g_avail < g_qty:
-                    return await update.message.reply_text(f"❌ **လက်ဆောင် Stock မလုံလောက်ပါ!** လက်ဆောင် `{g_name}` တွင် `{g_avail}` ခုသာ ရှိပါသည်။", parse_mode="Markdown")
-                gift_costs[g_name] = safe_float(g_inv.get('cost_price'), 0.0)
+        for g in gift_list:
+            g_name, g_qty = g['name'], g['qty']
+            g_inv = db.inventory.find_one({"user_id": user_id, "item_name": g_name})
+            g_avail = safe_int(g_inv.get('quantity')) if g_inv else 0
+            if not g_inv or g_avail < g_qty:
+                return await update.message.reply_text(
+                    f"❌ **လက်ဆောင် Stock မလုံလောက်ပါ!** လက်ဆောင် `{g_name}` တွင် `{g_avail}` ခုသာ ရှိပါသည်။",
+                    parse_mode="Markdown"
+                )
+            gift_costs[g_name] = safe_float(g_inv.get('cost_price'), 0.0)
 
         remaining_debt = months * monthly_pay
         grand_total = down_payment + remaining_debt
@@ -830,7 +840,7 @@ async def sell_installment(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(
             f"❌ **ကြွေးရောင်းမှု ပုံစံ မှားယွင်းနေပါသည်။**\n`Error: {str(e)}`\n\n"
-            "👉 **ပုံစံ:** `/sell_installment ဝယ်သူ | ပစ္စည်း | စပေါ်ငွေ | ကျန်သောလ | ၁လပေး | ဖုန်း | လက်ဆောင်`\n",
+            "👉 **ပုံစံ:** `/sell_installment ဝယ်သူ | ပစ္စည်း | စပေါ်ငွေ | ကျန်သောလ | ၁လပေး | ဖုန်း | လက်ဆောင်၁ | လက်ဆောင်၂`\n",
             parse_mode="Markdown"
         )
 
@@ -2006,13 +2016,13 @@ async def handle_button_clicks(update: Update, context: ContextTypes.DEFAULT_TYP
         elif cmd == "/search_all": return await search_customer_all(update, context)
 
     if text == "📦 ဝယ်ယူမည်":
-        await update.message.reply_text("💡 **အောက်ပါအတိုင်း ရိုက်ပါ -**\n\n`/buy ပစ္စည်း : အရေအတွက် : ဝယ်ဈေး | Deliခ | လက်ဆောင် : အရေအတွက်`", parse_mode="Markdown")
+        await update.message.reply_text("💡 **အောက်ပါအတိုင်း ရိုက်ပါ -**\n\n`/buy ပစ္စည်း : အရေအတွက် : ဝယ်ဈေး | Deliခ | လက်ဆောင်၁ | လက်ဆောင်၂`", parse_mode="Markdown")
     elif text == "💸 အသုံးစရိတ်":
         await update.message.reply_text("💡 **အောက်ပါအတိုင်း ရိုက်ပါ -**\n\n`/expense အမျိုးအစား | အကြောင်းအရာ | ပမာဏ`", parse_mode="Markdown")
     elif text == "💵 လက်ငင်းရောင်း":
-        await update.message.reply_text(f"{get_available_stock_info(user_id)}\n\n💡 **အောက်ပါအတိုင်း ရိုက်ပါ -**\n\n`/sell_cash ဝယ်သူ | ပစ္စည်း : အရေအတွက် : ရောင်းဈေး | ဖုန်း | လက်ဆောင်`", parse_mode="Markdown")
+        await update.message.reply_text(f"{get_available_stock_info(user_id)}\n\n💡 **အောက်ပါအတိုင်း ရိုက်ပါ -**\n\n`/sell_cash ဝယ်သူ | ပစ္စည်း : အရေအတွက် : ရောင်းဈေး | ဖုန်း | လက်ဆောင်၁ | လက်ဆောင်၂`", parse_mode="Markdown")
     elif text == "⏳ ကြွေးရောင်း":
-        await update.message.reply_text(f"{get_available_stock_info(user_id)}\n\n💡 **အောက်ပါအတိုင်း ရိုက်ပါ -**\n\n`/sell_installment ဝယ်သူ | ပစ္စည်း | စပေါ်ငွေ | ကျန်သောလ | ၁လပေး | ဖုန်း | လက်ဆောင်`", parse_mode="Markdown")
+        await update.message.reply_text(f"{get_available_stock_info(user_id)}\n\n💡 **အောက်ပါအတိုင်း ရိုက်ပါ -**\n\n`/sell_installment ဝယ်သူ | ပစ္စည်း | စပေါ်ငွေ | ကျန်သောလ | ၁လပေး | ဖုန်း | လက်ဆောင်၁ | လက်ဆောင်၂`", parse_mode="Markdown")
     elif text == "🔍 ဝယ်သူရှာရန်":
         await update.message.reply_text("🔍 **ရှာရန် -**\n`/search ဝယ်သူနာမည်` (ကြွေးကျန်များသာ)\n`/search_all ဝယ်သူနာမည်` (ငွေကျေပြီးသားပါ)\n`/history ID` (ငွေဆပ်မှတ်တမ်း)", parse_mode="Markdown")
     elif text == "📈 လချုပ်/နှစ်ချုပ်":
