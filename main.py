@@ -1,10 +1,10 @@
 import os
+import gc
 import threading
 import time
 import requests
 import re
 import math
-import pandas as pd
 from pymongo import MongoClient, ReturnDocument
 from flask import Flask
 from datetime import datetime, timezone, timedelta
@@ -24,38 +24,42 @@ from telegram.ext import (
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "8939067464:AAFlW3XMzoodS5eMwJs63jXDPRPRgFAzddE")
 MONGO_URI = os.environ.get("MONGO_URI", "mongodb+srv://User:310199@cluster0.oys0fgi.mongodb.net/?appName=Cluster0")
 
-client = MongoClient(MONGO_URI)
+client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=10000)
 db = client["shop_management_db"]
 
 # 🇲🇲 မြန်မာစံတော်ချိန် (UTC +6:30) သတ်မှတ်ခြင်း
 MM_TZ = timezone(timedelta(hours=6, minutes=30))
 
 # ====================================================
-# 🌐 Auto Ping (Bot အိပ်မသွားစေရန်)
+# 🌐 Flask Health Check & Auto Ping (Bot အိပ်မသွားစေရန်)
 # ====================================================
 web_app = Flask(__name__)
 
-@web_app.route('/')
+@web_app.route('/', methods=['GET', 'HEAD'])
+@web_app.route('/health', methods=['GET', 'HEAD'])
 def home():
     return "Bot is running 24/7 with MongoDB!", 200
 
 def run_flask():
     port = int(os.environ.get("PORT", 8080))
-    web_app.run(host='0.0.0.0', port=port, use_reloader=False)
+    web_app.run(host='0.0.0.0', port=port, use_reloader=False, threaded=True)
 
 def auto_ping():
-    render_url = os.environ.get("RENDER_EXTERNAL_URL")
+    render_url = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("APP_URL")
     if not render_url:
-        print("⚠️ RENDER_EXTERNAL_URL မတွေ့ပါ! Render မှာ Web Service အဖြစ် deploy လုပ်ထားဖို့ လိုပါတယ်။")
+        print("⚠️ RENDER_EXTERNAL_URL (သို့) APP_URL မတွေ့ပါ! External pinger (UptimeRobot/cron-job) သုံးပါ။", flush=True)
         return
 
+    ping_target = render_url.rstrip("/") + "/health"
+    time.sleep(30)  # Flask server စတက်ပြီး ခဏစောင့်ပြီးမှ ပထမဆုံး ping စမည်
+
     while True:
-        time.sleep(5 * 60)  # ၅ မိနစ်တစ်ခါ Ping မည်
         try:
-            res = requests.get(render_url, timeout=15)
-            print(f"✅ Auto-ping success: {res.status_code}")
+            res = requests.get(ping_target, timeout=15)
+            print(f"✅ Auto-ping success ({ping_target}): {res.status_code}", flush=True)
         except Exception as e:
-            print(f"⚠️ Auto-ping failed: {e}")
+            print(f"⚠️ Auto-ping failed: {e}", flush=True)
+        time.sleep(4 * 60)  # ၄ မိနစ်တစ်ခါ Ping မည်
 
 # ====================================================
 # 🛡️ Safe Type & Date Helpers (အရင် Data များနှင့် ကိုက်ညီစေရန်)
@@ -694,7 +698,6 @@ async def sell_cash(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "phone_number": phone
         })
 
-        # Payments မှတ်တမ်းထဲ ထည့်သွင်းခြင်း
         record_payment(user_id, sale_id, customer, grand_total, "CASH", today)
 
         ph_msg = f"\n📱 ဖုန်း: `{phone}`" if phone else ""
@@ -738,7 +741,6 @@ async def sell_installment(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if phone == '-':
             phone = ""
 
-        # args[6:] နောက်ပိုင်း | ခွဲပြီး ပါသမျှအားလုံးကို လက်ဆောင် တစ်ခုချင်းစီအဖြစ် ယူမည်
         gift_list = parse_gift_args(args[6:])
 
         items_list = parse_multi_items(raw_items_str)
@@ -816,7 +818,6 @@ async def sell_installment(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "phone_number": phone
         })
 
-        # စပေါ်ငွေရှိပါက Payments မှတ်တမ်းထဲ ထည့်သွင်းခြင်း
         if down_payment > 0:
             record_payment(user_id, sale_id, customer, down_payment, "DOWN_PAYMENT", today)
 
@@ -915,12 +916,13 @@ async def pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         db.sales.update_one({"user_id": user_id, "id": sale_id}, {"$set": update_fields})
         record_payment(user_id, sale_id, customer_name, amount, "INSTALLMENT", today)
 
+        rem_display = "0" if rem <= 0 else f"{rem:,.0f}"
         await update.message.reply_text(
             f"💰 **ငွေဆပ်မှု အောင်မြင်ပါသည်။**\n"
             f"🆔 ID: `{sale_id}`\n"
             f"👤 ဝယ်သူ: `{customer_name}`\n"
             f"💵 ပေးသွင်းငွေ: `{amount:,.0f}` MMK\n"
-            f"📉 ကျန်ငွေ: `{0 if rem <= 0 else f'{rem:,.0f}'} MMK`{rem_months_str}",
+            f"📉 ကျန်ငွေ: `{rem_display} MMK`{rem_months_str}",
             parse_mode="Markdown"
         )
     except Exception as e:
@@ -971,7 +973,6 @@ async def undo_pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         new_status = 'PAID' if rem <= 0 else 'PENDING'
         today = datetime.now(MM_TZ).strftime("%Y-%m-%d")
 
-        # Payments မှတ်တမ်းထဲမှ ပြန်ညှိပေးခြင်း (ဒီနေ့သွင်းထားတာနဲ့ ပမာဏတူရင် တိုက်ရိုက်ဖျက်၊ မဟုတ်ရင် UNDO_PAY အဖြစ် မှတ်မည်)
         same_day_payment = db.payments.find_one(
             {"user_id": user_id, "sale_id": sale_id, "date": today, "amount": amount, "payment_type": "INSTALLMENT"},
             sort=[("id", -1)]
@@ -981,7 +982,6 @@ async def undo_pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             record_payment(user_id, sale_id, customer_name, -amount, "UNDO_PAY", today)
 
-        # နောက်ဆုံး ငွေဆပ်ရက်ကို ပြန်ညှိပေးခြင်း
         latest_inst_pay = db.payments.find_one(
             {"user_id": user_id, "sale_id": sale_id, "amount": {"$gt": 0}, "payment_type": "INSTALLMENT"},
             sort=[("date", -1), ("id", -1)]
@@ -1211,7 +1211,6 @@ async def send_overdue_page(update, context, user_id, mode="30", page=0, is_call
         days_passed = (today_dt - ref_date).days if ref_date else 999
 
         if mode == "month":
-            # ဒီလထဲ ငွေမဆပ်ရသေးသူများ (ဒီလမှ အသစ်ဝယ်ထားသူ မပါ)
             if last_pay_str.startswith(current_ym):
                 continue
             if not last_pay_str and sale_date_str.startswith(current_ym):
@@ -1229,12 +1228,10 @@ async def send_overdue_page(update, context, user_id, mode="30", page=0, is_call
             "has_paid_before": bool(parse_date_safe(last_pay_str))
         })
 
-    # ရက်အကြာဆုံးလူကို အပေါ်ဆုံးမှ စီပြခြင်း
     overdue_items.sort(key=lambda x: (-x["days"], safe_int(x["doc"].get("id"))))
 
     mode_label = "ဒီလ ငွေမဆပ်ရသေးသူများ" if mode == "month" else f"{safe_int(mode, 30)} ရက်ကျော် ငွေမဆပ်ရသေးသူများ"
 
-    # Filter ခလုတ်များ
     filter_row = [
         InlineKeyboardButton("🔴 ၃၀ ရက်ကျော်" + (" ✓" if mode == "30" else ""), callback_data="overdue_30_0"),
         InlineKeyboardButton("🟡 ဒီလ မဆပ်ရသေး" + (" ✓" if mode == "month" else ""), callback_data="overdue_month_0"),
@@ -1342,7 +1339,6 @@ async def daily_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
         net_day_cash = (total_payment_in + total_capital_in) - (total_purchases_out + total_expenses_out)
         net_icon = "🟢" if net_day_cash >= 0 else "🔴"
 
-        # အသေးစိတ် ငွေဝင်/အသုံးစရိတ် စာရင်း (အများဆုံး ၁၀ ကြောင်း)
         pay_lines = ""
         if payments_day:
             pay_lines = "\n💵 **ငွေဝင်မှတ်တမ်း:**\n"
@@ -1519,7 +1515,6 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE):
         bad_debt_period = [s for s in sales_all if safe_str(s.get("date")).startswith(period) and safe_str(s.get("status")).upper() == 'BAD_DEBT']
         bad_debt_loss = sum(max(0.0, safe_float(s.get('total_price')) - safe_float(s.get('paid_amount'))) for s in bad_debt_period)
 
-        # Payments collection မှ လအလိုက် အမှန်တကယ် ဝင်သောငွေ (Cashflow) တွက်ချက်ခြင်း
         payments_period = [p for p in payments_all if safe_str(p.get("date")).startswith(period)]
         total_collected = sum(safe_float(p.get("amount")) for p in payments_period)
         collected_cash_down = sum(
@@ -1557,7 +1552,6 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE):
             for s in sales_all if safe_str(s.get("status")).upper() == 'BAD_DEBT'
         )
 
-        # Cost Snapshot ကို ဦးစားပေးသုံးပြီး COGS တွက်ချက်ခြင်း
         inv_map = {safe_str(i.get('item_name')): safe_float(i.get('cost_price')) for i in db.inventory.find({"user_id": user_id})}
         total_cogs = sum(get_sale_cogs(s, inv_map) for s in sales_period)
 
@@ -1605,18 +1599,17 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Error: {str(e)}")
 
 # ====================================================
-# 📁 Excel Export & Restore
+# 📁 Excel Export & Restore (RAM သက်သာစေရန် Lazy Import)
 # ====================================================
 def get_df_from_collection(collection_name, user_id):
-    data = list(db[collection_name].find({"user_id": user_id}))
+    import pandas as pd
+    data = list(db[collection_name].find({"user_id": user_id}, {"_id": 0}))
     if not data:
         return pd.DataFrame()
-    df = pd.DataFrame(data)
-    if "_id" in df.columns:
-        df.drop(columns=["_id"], inplace=True)
-    return df
+    return pd.DataFrame(data)
 
 async def export_excel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    import pandas as pd
     user_id = update.message.from_user.id
     await update.message.reply_text("🔄 Excel ဖိုင်ထုတ်ပေးနေပါသည် ခဏစောင့်ပါ...")
     file_path = f"Shop_Data_{user_id}.xlsx"
@@ -1707,8 +1700,10 @@ async def export_excel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     finally:
         if os.path.exists(file_path):
             os.remove(file_path)
+        gc.collect()
 
 async def handle_excel_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    import pandas as pd
     user_id = update.message.from_user.id
     document = update.message.document
     if not document.file_name.endswith('.xlsx'):
@@ -1730,7 +1725,6 @@ async def handle_excel_upload(update: Update, context: ContextTypes.DEFAULT_TYPE
             'Purchases': 'purchases'
         }
 
-        # အရင် Excel ဖိုင်ဟောင်း (Payments sheet မပါသောဖိုင်) Restore လုပ်ပါက payments ဟောင်းကို ရှင်းပြီး Sales မှ ပြန်တည်ဆောက်ရန်
         if 'Sales' in xls.sheet_names and 'Payments' not in xls.sheet_names:
             db.payments.delete_many({"user_id": user_id})
 
@@ -1864,6 +1858,7 @@ async def handle_excel_upload(update: Update, context: ContextTypes.DEFAULT_TYPE
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+        gc.collect()
 
 # ====================================================
 # 🔄 Delete Helpers & Callbacks
@@ -2054,7 +2049,7 @@ async def handle_button_clicks(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("💡 **ငွေဆပ်ရန် အောက်ပါအတိုင်း ရိုက်ထည့်ပါ -**\n\n`/pay ID | ပမာဏ`\n(ဥပမာ - `/pay 10 | 50000`)\n\n📜 ငွေဆပ်မှတ်တမ်းကြည့်ရန် - `/history 10`", parse_mode="Markdown")
     elif text == "📜 Command ကြည့်ရန်": await show_commands(update, context)
     elif text == "💵 ငွေလက်ကျန်": await update.message.reply_text("💵 **ထည့်ရန် -**\n`/add_balance ပမာဏ`", parse_mode="Markdown")
-    elif text == "⏳ ကြွေးလက်ကျန်": await update.message.reply_text("⏳ **စာရင်းသွင်းရန် -**\n`/add_credit ဝယ်သူ | ပစ္စည်း | အကြွေးစုပေါင်း | တစ်လပေး | ဖုန်း`", parse_mode="Markdown")
+    elif text == "⏳ ကြွေးလက်ကျန်": await update.message.reply_text("⏳ **စာရင်းသွင်းရန် -**\n`/add_credit ဝယ်သူ | ပစ္စည်း | အကြွေးစုစုပေါင်း | တစ်လပေး | ဖုန်း`", parse_mode="Markdown")
     elif text == "📦 Stock အဟောင်း": await update.message.reply_text("📦 **ထည့်ရန် -**\n`/add_stock ပစ္စည်း | အရေအတွက် | ဝယ်ဈေး`", parse_mode="Markdown")
 
 
@@ -2096,7 +2091,7 @@ def main():
     app.add_handler(MessageHandler(filters.Document.MimeType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), handle_excel_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_button_clicks))
 
-    print("Bot is running with MongoDB...")
+    print("Bot is running with MongoDB...", flush=True)
     app.run_polling(drop_pending_updates=True)
 
 if __name__ == '__main__':
