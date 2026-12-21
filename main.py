@@ -337,12 +337,13 @@ def get_main_keyboard():
         [KeyboardButton("📦 ဝယ်ယူမည်"), KeyboardButton("💸 အသုံးစရိတ်")],
         [KeyboardButton("💵 လက်ငင်းရောင်း"), KeyboardButton("⏳ ကြွေးရောင်း")],
         [KeyboardButton("📊 လက်ကျန် Stock"), KeyboardButton("⏳ ကြွေးကျန်သူများ")],
-        [KeyboardButton("⏰ ရက်ကျော်စာရင်း"), KeyboardButton("📅 နေ့ချုပ်စာရင်း")],
+        [KeyboardButton("⏰ ရက်ကျော်စာရင်း"), KeyboardButton("✅ ဒီလဆပ်ပြီးစာရင်း")],
+        [KeyboardButton("📅 နေ့ချုပ်စာရင်း"), KeyboardButton("📈 လချုပ်/နှစ်ချုပ်")],
         [KeyboardButton("🔍 ဝယ်သူရှာရန်"), KeyboardButton("💰 ငွေဆပ်မည်")],
-        [KeyboardButton("❌ အကြွေးဆုံး"), KeyboardButton("📈 လချုပ်/နှစ်ချုပ်")],
+        [KeyboardButton("❌ အကြွေးဆုံး"), KeyboardButton("🗑️/✏️ ဖျက်/ပြင်")],
         [KeyboardButton("📁 Excel Backup"), KeyboardButton("📥 Excel Restore")],
         [KeyboardButton("💵 ငွေလက်ကျန်"), KeyboardButton("⏳ ကြွေးလက်ကျန်")],
-        [KeyboardButton("📦 Stock အဟောင်း"), KeyboardButton("🗑️/✏️ ဖျက်/ပြင်")]
+        [KeyboardButton("📦 Stock အဟောင်း"), KeyboardButton("📜 Command ကြည့်ရန်")]
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
@@ -362,7 +363,8 @@ async def show_commands(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "⏳ **၃။ ကြွေးရောင်းချခြင်း:**\n"
         "`/sell_installment MgMg | Phone : 1 : 1500000 | 300000 | 5 | 100000 | 091234567 | မှန်မကွဲ | Cover`\n\n"
         "💰 **၄။ ငွေဆပ်ခြင်း / ပြန်နှုတ်ခြင်း / မှတ်တမ်းကြည့်ခြင်း:**\n"
-        "`/pay 10 | 100000`\n`/undo_pay 10 | 50000`\n`/history 10` (သို့) `/history Mg Mg`\n\n"
+        "`/pay 10 | 100000`\n`/undo_pay 10 | 50000`\n`/history 10` (သို့) `/history Mg Mg`\n"
+        "`/paid_list` (ဒီလဆပ်ပြီးစာရင်း) / `/paid_list 2026-11`\n\n"
         "⏰ **၅။ ရက်ကျော် / ငွေတောင်းရန် စာရင်း:**\n"
         "`/overdue` (၃၀ ရက်ကျော်)\n`/overdue 15` (၁၅ ရက်ကျော်)\n`/overdue month` (ဒီလ မဆပ်ရသေးသူ)\n\n"
         "❌ **၆။ အကြွေးဆုံး သတ်မှတ်ခြင်း:**\n`/bad_debt 10`\n`/undo_bad_debt 10`\n\n"
@@ -1060,6 +1062,93 @@ async def payment_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
             msg += f"{idx}. 📅 `{safe_str(p.get('date'))}` | `{sign}{amt:,.0f}` MMK ({p_label})\n"
 
     await update.message.reply_text(msg, parse_mode="Markdown")
+
+# ====================================================
+# ✅ လအလိုက် အကြွေးဆပ်ထားသူစာရင်း (/paid_list)
+# ====================================================
+async def send_paid_list_page(update, context, user_id, period=None, page=0, is_callback=False):
+    if not period:
+        period = datetime.now(MM_TZ).strftime("%Y-%m")
+
+    rows = list(db.payments.find({
+        "user_id": user_id,
+        "date": {"$regex": f"^{re.escape(period)}"},
+        "payment_type": {"$in": ["INSTALLMENT", "UNDO_PAY"]}
+    }).sort([("date", -1), ("id", -1)]))
+
+    # လပြောင်းကြည့်ရန် ခလုတ်များ (YYYY-MM ဖြစ်ပါက)
+    month_row = []
+    if re.fullmatch(r"\d{4}-\d{2}", period):
+        y, m = int(period[:4]), int(period[5:7])
+        prev_y, prev_m = (y - 1, 12) if m == 1 else (y, m - 1)
+        next_y, next_m = (y + 1, 1) if m == 12 else (y, m + 1)
+        prev_ym = f"{prev_y:04d}-{prev_m:02d}"
+        next_ym = f"{next_y:04d}-{next_m:02d}"
+        month_row = [
+            InlineKeyboardButton(f"◀️ {prev_ym}", callback_data=f"paid_list_{prev_ym}_0"),
+            InlineKeyboardButton(f"{next_ym} ▶️", callback_data=f"paid_list_{next_ym}_0"),
+        ]
+
+    if not rows:
+        msg = f"ℹ️ **`{period}` အတွက် အကြွေးဆပ်မှတ်တမ်း မရှိသေးပါ။**"
+        reply_markup = InlineKeyboardMarkup([month_row]) if month_row else None
+        if is_callback:
+            return await update.callback_query.edit_message_text(msg, parse_mode="Markdown", reply_markup=reply_markup)
+        return await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=reply_markup)
+
+    total_collected = sum(safe_float(r.get("amount")) for r in rows)
+    paid_count = sum(1 for r in rows if safe_float(r.get("amount")) > 0)
+    unique_accounts = len({safe_int(r.get("sale_id")) for r in rows if safe_float(r.get("amount")) > 0})
+
+    ITEMS_PER_PAGE = 15
+    total_pages = (len(rows) - 1) // ITEMS_PER_PAGE + 1
+    page = max(0, min(page, total_pages - 1))
+    start_idx = page * ITEMS_PER_PAGE
+    page_rows = rows[start_idx : start_idx + ITEMS_PER_PAGE]
+
+    msg = f"✅ **`{period}` အကြွေးဆပ်ပြီးစာရင်း (စာမျက်နှာ {page+1}/{total_pages}):**\n\n"
+    for idx, r in enumerate(page_rows, start=start_idx + 1):
+        amt = safe_float(r.get("amount"))
+        sign = "+" if amt >= 0 else ""
+        p_type = safe_str(r.get("payment_type")).upper()
+        note = " (ပြန်နှုတ်)" if p_type == "UNDO_PAY" else ""
+        msg += (
+            f"{idx}. 📅 `{safe_str(r.get('date'))}` | ID `{r.get('sale_id')}`\n"
+            f"   👤 `{safe_str(r.get('customer_name'))}` — `{sign}{amt:,.0f}` MMK{note}\n"
+        )
+
+    msg += "\n───────────────────\n"
+    msg += f"👥 ဆပ်ပြီးသူ: `{unique_accounts}` ဦး (`{paid_count}` ကြိမ်)\n"
+    msg += f"💰 **စုစုပေါင်း အကြွေးပြန်ရငွေ:** `{total_collected:,.0f}` MMK"
+
+    kb = []
+    nav_buttons = []
+    if page > 0:
+        nav_buttons.append(InlineKeyboardButton("⬅️ ယခင်", callback_data=f"paid_list_{period}_{page-1}"))
+    if page < total_pages - 1:
+        nav_buttons.append(InlineKeyboardButton("နောက်သို့ ➡️", callback_data=f"paid_list_{period}_{page+1}"))
+    if nav_buttons:
+        kb.append(nav_buttons)
+    if month_row:
+        kb.append(month_row)
+
+    reply_markup = InlineKeyboardMarkup(kb) if kb else None
+    if is_callback:
+        await update.callback_query.edit_message_text(msg, parse_mode="Markdown", reply_markup=reply_markup)
+    else:
+        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=reply_markup)
+
+async def paid_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    period = datetime.now(MM_TZ).strftime("%Y-%m")
+    if context.args:
+        arg = context.args[0].strip()
+        if not re.fullmatch(r"\d{4}(-\d{2})?(-\d{2})?", arg):
+            return await update.message.reply_text(
+                "❌ လ/ရက်စွဲ ပုံစံ မှားနေပါသည်။\nဥပမာ - `/paid_list` (သို့) `/paid_list 2026-12`",
+                parse_mode="Markdown"
+            )
+        period = arg
+    await send_paid_list_page(update, context, update.message.from_user.id, period=period, page=0, is_callback=False)
 
 async def mark_bad_debt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.message.from_user.id
@@ -1922,6 +2011,9 @@ async def main_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
     elif data.startswith("overdue_"):
         parts = data.split("_")
         await send_overdue_page(update, context, user_id, mode=parts[1], page=int(parts[2]), is_callback=True)
+    elif data.startswith("paid_list_"):
+        parts = data.split("_")
+        await send_paid_list_page(update, context, user_id, period=parts[2], page=int(parts[3]), is_callback=True)
 
     elif data == "confirm_reset_all":
         for collection in ["inventory", "sales", "payments", "expenses", "capital", "purchases"]:
@@ -1997,6 +2089,7 @@ async def handle_button_clicks(update: Update, context: ContextTypes.DEFAULT_TYP
         if cmd == "/pay": return await pay(update, context)
         elif cmd == "/undo_pay": return await undo_pay(update, context)
         elif cmd == "/history": return await payment_history(update, context)
+        elif cmd == "/paid_list": return await paid_list(update, context)
         elif cmd == "/daily": return await daily_report(update, context)
         elif cmd == "/overdue": return await overdue_list(update, context)
         elif cmd == "/buy": return await buy(update, context)
@@ -2027,6 +2120,8 @@ async def handle_button_clicks(update: Update, context: ContextTypes.DEFAULT_TYP
         await daily_report(update, context)
     elif text == "⏰ ရက်ကျော်စာရင်း":
         await send_overdue_page(update, context, user_id, mode="30", page=0, is_callback=False)
+    elif text == "✅ ဒီလဆပ်ပြီးစာရင်း":
+        await send_paid_list_page(update, context, user_id, period=None, page=0, is_callback=False)
     elif text == "📊 လက်ကျန် Stock": await stock(update, context)
     elif text == "⏳ ကြွေးကျန်သူများ": await list_pending(update, context)
     elif text == "❌ အကြွေးဆုံး":
@@ -2046,7 +2141,7 @@ async def handle_button_clicks(update: Update, context: ContextTypes.DEFAULT_TYP
         ]
         await update.message.reply_text("🗑️/✏️ **ဖျက်လိုသည့် အမျိုးအစားကို ရွေးပါ:**", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
     elif text == "💰 ငွေဆပ်မည်":
-        await update.message.reply_text("💡 **ငွေဆပ်ရန် အောက်ပါအတိုင်း ရိုက်ထည့်ပါ -**\n\n`/pay ID | ပမာဏ`\n(ဥပမာ - `/pay 10 | 50000`)\n\n📜 ငွေဆပ်မှတ်တမ်းကြည့်ရန် - `/history 10`", parse_mode="Markdown")
+        await update.message.reply_text("💡 **ငွေဆပ်ရန် အောက်ပါအတိုင်း ရိုက်ထည့်ပါ -**\n\n`/pay ID | ပမာဏ`\n(ဥပမာ - `/pay 10 | 50000`)\n\n📜 ငွေဆပ်မှတ်တမ်းကြည့်ရန် - `/history 10`\n✅ ဒီလဆပ်ပြီးစာရင်း - `/paid_list`", parse_mode="Markdown")
     elif text == "📜 Command ကြည့်ရန်": await show_commands(update, context)
     elif text == "💵 ငွေလက်ကျန်": await update.message.reply_text("💵 **ထည့်ရန် -**\n`/add_balance ပမာဏ`", parse_mode="Markdown")
     elif text == "⏳ ကြွေးလက်ကျန်": await update.message.reply_text("⏳ **စာရင်းသွင်းရန် -**\n`/add_credit ဝယ်သူ | ပစ္စည်း | အကြွေးစုစုပေါင်း | တစ်လပေး | ဖုန်း`", parse_mode="Markdown")
@@ -2068,6 +2163,7 @@ def main():
     app.add_handler(CommandHandler("search", search_customer))
     app.add_handler(CommandHandler("search_all", search_customer_all))
     app.add_handler(CommandHandler("history", payment_history))
+    app.add_handler(CommandHandler("paid_list", paid_list))
     app.add_handler(CommandHandler("daily", daily_report))
     app.add_handler(CommandHandler("overdue", overdue_list))
     app.add_handler(CommandHandler("add_balance", add_balance))
